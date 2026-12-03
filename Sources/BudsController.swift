@@ -441,10 +441,15 @@ final class BudsController: NSObject, ObservableObject, IOBluetoothRFCOMMChannel
             log?(.info, "connect skipped (\(channel == nil ? "no channel" : "channel open"), \(link))")
             return
         }
-        guard let buds = findBuds(), Date() >= nextOpen else {
+        guard let buds = findBuds() else {
             link = .searching
             if let name = pairedBuds()?.name, name != deviceName { deviceName = name }
             pageBuds()
+            scheduleRetry()
+            return
+        }
+        guard Date() >= nextOpen else {
+            link = .searching
             scheduleRetry()
             return
         }
@@ -490,8 +495,8 @@ final class BudsController: NSObject, ObservableObject, IOBluetoothRFCOMMChannel
         var ch: IOBluetoothRFCOMMChannel?
         openingChannelID = id
         let result = device.openRFCOMMChannelAsync(&ch, withChannelID: id, delegate: self)
-        if channel != nil {
-            return  // the open completed synchronously inside the call above; already handled
+        if link != .connecting || channel != nil {
+            return  // handled synchronously inside the call above (connected or failed and tore down)
         }
         if result == kIOReturnSuccess, let ch {
             channel = ch
@@ -522,6 +527,9 @@ final class BudsController: NSObject, ObservableObject, IOBluetoothRFCOMMChannel
 
     private func closeChannel() {
         watchdog?.cancel()
+        watchdog = nil
+        connectingWatchdog?.cancel()
+        connectingWatchdog = nil
         channel?.setDelegate(nil)
         channel?.close()
         channel = nil
@@ -531,6 +539,7 @@ final class BudsController: NSObject, ObservableObject, IOBluetoothRFCOMMChannel
         staleNoiseQueries = []
         pendingEQID = nil
         eqWatchdog?.cancel()
+        eqWatchdog = nil
         if link != .searching { link = .searching }
     }
 
@@ -557,6 +566,13 @@ final class BudsController: NSObject, ObservableObject, IOBluetoothRFCOMMChannel
         log?(.info, "control channel failed \(failedOpens) times in a row, next try in \(Int(wait)) s")
     }
 
+    /// Tears down a dead channel and schedules a backed-off retry without resetting `failedOpens`.
+    private func linkFailed() {
+        closeChannel()
+        openFailed()
+        scheduleRetry()
+    }
+
     /// Quick retries first (the buds often need a second after connecting), then every 8 s.
     private func scheduleRetry() {
         retryTimer?.invalidate()
@@ -568,12 +584,13 @@ final class BudsController: NSObject, ObservableObject, IOBluetoothRFCOMMChannel
     /// If the buds don't answer a request within 3 s the link is dead (sleep, out of range
     /// without a close callback…), so start over.
     private func expectReply() {
+        guard link == .connected else { return }
         let sent = Date()
         watchdog?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.link == .connected, self.lastReceived < sent else { return }
             self.log?(.info, "no reply from buds, reconnecting")
-            self.reconnect()
+            self.linkFailed()
         }
         watchdog = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
@@ -637,8 +654,6 @@ final class BudsController: NSObject, ObservableObject, IOBluetoothRFCOMMChannel
         channelID = rfcommChannel.getID()
         link = .connected
         retryCount = 0
-        failedOpens = 0
-        nextOpen = .distantPast
         disconnectNotification?.unregister()
         disconnectNotification = device?.register(forDisconnectNotification: self,
                                                   selector: #selector(deviceDidDisconnect(_:device:)))
@@ -671,7 +686,8 @@ final class BudsController: NSObject, ObservableObject, IOBluetoothRFCOMMChannel
 
     @objc private func channelDidOpen(_ note: IOBluetoothUserNotification, channel opened: IOBluetoothRFCOMMChannel) {
         DispatchQueue.main.async { [self] in
-            guard link != .connected, opened.isOpen(), controlChannelIDs.contains(opened.getID()),
+            guard link != .connected, Date() >= nextOpen, opened.isOpen(),
+                  controlChannelIDs.contains(opened.getID()),
                   let device, opened.getDevice()?.addressString == device.addressString else { return }
             log?(.info, "channel \(opened.getID()) was opened for us, using it")
             adopt(opened)
@@ -701,6 +717,8 @@ final class BudsController: NSObject, ObservableObject, IOBluetoothRFCOMMChannel
 
     private func received(_ bytes: [UInt8]) {
         lastReceived = Date()
+        failedOpens = 0
+        nextOpen = .distantPast
         log?(.received, hex(bytes))
         for frame in parser.feed(bytes) { handle(frame) }
     }
@@ -715,7 +733,7 @@ final class BudsController: NSObject, ObservableObject, IOBluetoothRFCOMMChannel
         let result = channel.writeSync(&data, length: UInt16(data.count))
         if result != kIOReturnSuccess {
             log?(.info, "write failed: \(String(format: "0x%08x", result)), reconnecting")
-            DispatchQueue.main.async { [weak self] in self?.reconnect() }
+            linkFailed()
         }
     }
 

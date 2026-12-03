@@ -106,15 +106,25 @@ final class PacketLog: ObservableObject {
     func clear() { entries = [] }
 
     /// ~/Library/Logs/BudsControl.log, for diagnosing connection problems after the fact.
-    /// Started fresh once it passes 2 MB.
-    private static let file: FileHandle? = {
-        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/BudsControl.log")
-        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
-        if size > 2_000_000 || size == 0 { FileManager.default.createFile(atPath: url.path, contents: nil) }
-        let handle = try? FileHandle(forWritingTo: url)
+    /// Rotated once it passes 2 MB so long-lived sessions never fill the disk.
+    private static let logURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Logs/BudsControl.log")
+    private static var fileSize = 0
+    private static var file: FileHandle? = openLog(resetIfOversized: true)
+
+    private static func openLog(resetIfOversized: Bool) -> FileHandle? {
+        let size = (try? FileManager.default.attributesOfItem(atPath: logURL.path)[.size] as? Int) ?? 0
+        if (resetIfOversized && size > 2_000_000) || size == 0 {
+            FileManager.default.createFile(atPath: logURL.path, contents: nil)
+            fileSize = 0
+        } else {
+            fileSize = size
+        }
+        let handle = try? FileHandle(forWritingTo: logURL)
         _ = try? handle?.seekToEnd()
         return handle
-    }()
+    }
+
     private static let fileTime: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
@@ -122,7 +132,13 @@ final class PacketLog: ObservableObject {
     }()
 
     private static func writeToFile(_ line: String) {
-        file?.write(Data("\(fileTime.string(from: Date())) \(line)\n".utf8))
+        if fileSize > 2_000_000 {
+            try? file?.close()
+            file = openLog(resetIfOversized: true)
+        }
+        let data = Data("\(fileTime.string(from: Date())) \(line)\n".utf8)
+        file?.write(data)
+        fileSize += data.count
     }
 
     var exportText: String {

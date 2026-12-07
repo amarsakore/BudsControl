@@ -60,11 +60,12 @@ struct Shortcut: Codable, Equatable {
 }
 
 enum ShortcutAction: String, CaseIterable, Identifiable {
-    case cycle, anc, transparency, off
+    case cycle, anc, transparency, off, switchDevice
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .switchDevice: "Switch to phone / back to Mac"
         case .cycle: "Cycle modes"
         case .anc: "Noise Cancellation"
         case .transparency: "Transparency"
@@ -74,6 +75,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
+        case .switchDevice: "iphone.and.arrow.right.outward"
         case .cycle: "arrow.triangle.2.circlepath"
         case .anc: NoiseMode.anc.symbol
         case .transparency: NoiseMode.transparency.symbol

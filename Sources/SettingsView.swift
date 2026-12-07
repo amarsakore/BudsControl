@@ -30,15 +30,6 @@ struct SettingsView: View {
         .frame(width: 560)
         .frame(minHeight: 480)
         .onChange(of: developerMode) { _, on in if !on && ui.tab == "developer" { ui.tab = "general" } }
-        .onAppear {
-            NSApp.activate(ignoringOtherApps: true)
-            DispatchQueue.main.async {
-                for window in NSApp.windows where window.title.contains("Settings") || window.identifier?.rawValue.contains("settings") == true {
-                    window.makeKeyAndOrderFront(nil)
-                    window.orderFrontRegardless()
-                }
-            }
-        }
     }
 }
 
@@ -51,7 +42,16 @@ private struct GeneralSettings: View {
     @AppStorage("developerMode") private var developerMode = false
     @AppStorage("autoConnect") private var autoConnect = true
     @AppStorage("rememberSettings") private var rememberSettings = false
-
+    @AppStorage("autoRelease") private var autoRelease = false
+    @AppStorage("autoReleaseDelay") private var autoReleaseDelay = 60.0
+    @AppStorage("autoTakeBack") private var autoTakeBack = true
+    @AppStorage("notify.lowBattery") private var notifyLowBattery = true
+    @AppStorage("notify.switched") private var notifySwitched = true
+    @AppStorage("menuBarBattery") private var menuBarBattery = MenuBarBattery.lowest
+    @AppStorage("showTips") private var showTips = true
+    @AppStorage("dismissedTips") private var dismissedTips = ""
+    @AppStorage("autoCheckUpdates") private var autoCheckUpdates = true
+    @ObservedObject private var updates = AppModel.shared.updates
     var body: some View {
         Form {
             Section {
@@ -83,6 +83,86 @@ private struct GeneralSettings: View {
                     Text("When the buds connect, put back the noise mode and low latency you last picked in Buds Control.")
                 }
                 Toggle("Show HUD when a shortcut changes mode", isOn: $showHUD)
+                Picker("Menu bar battery", selection: $menuBarBattery) {
+                    ForEach(MenuBarBattery.allCases) { Text($0.title).tag($0) }
+                }
+                Toggle(isOn: $showTips) {
+                    Text("Show tips in the menu")
+                    Text("Low battery, time left, and switching suggestions. Dismissed tips stay hidden.")
+                }
+                if !dismissedTips.isEmpty {
+                    Button("Show dismissed tips again") { dismissedTips = "" }
+                }
+            }
+
+            Section("Notifications") {
+                Toggle("Low battery", isOn: $notifyLowBattery)
+                Toggle("Buds switched between this Mac and your phone", isOn: $notifySwitched)
+            }
+
+            Section {
+                Toggle(isOn: $autoRelease) {
+                    Text("Hand the buds to your phone when this Mac is silent")
+                    Text("If your phone is connected to the buds and nothing here has played for a while, let go of them so the phone's audio takes over. A countdown with Keep on Mac shows first.")
+                }
+                if autoRelease {
+                    Picker("After", selection: $autoReleaseDelay) {
+                        Text("30 seconds").tag(30.0)
+                        Text("1 minute").tag(60.0)
+                        Text("2 minutes").tag(120.0)
+                        Text("5 minutes").tag(300.0)
+                    }
+                }
+                Toggle(isOn: $autoTakeBack) {
+                    Text("Bring the buds back when this Mac plays audio")
+                    Text("While they're with your phone, start playing something here and they reconnect to this Mac.")
+                }
+                LabeledContent("This Mac") {
+                    if buds.released {
+                        Button("Use on this Mac") { buds.useOnThisMac() }.buttonStyle(.glassProminent)
+                    } else {
+                        Button("Release to phone") { buds.releaseToOtherDevice() }
+                            .buttonStyle(.glass)
+                            .disabled(buds.link != .connected)
+                    }
+                }
+                ForEach(buds.hosts.filter { !$0.isThisMac }) { host in
+                    LabeledContent {
+                        Button(host.connected ? "Disconnect" : "Connect") {
+                            buds.setHost(host, connect: !host.connected)
+                        }
+                        .buttonStyle(.glass)
+                    } label: {
+                        Text(host.name)
+                        Text(host.connected ? "Connected to the buds" : "Paired, not connected")
+                    }
+                }
+            } header: {
+                Text("Switching devices")
+            }
+
+            Section {
+                Toggle("Check for updates automatically", isOn: $autoCheckUpdates)
+                LabeledContent("Version \(UpdateChecker.currentVersion)") {
+                    if let update = updates.available {
+                        switch updates.install {
+                        case .downloading: ProgressView("Downloading…").controlSize(.small)
+                        case .installing: ProgressView("Installing…").controlSize(.small)
+                        default:
+                            Button("Update to \(update.version)…") { updates.promptAndInstall() }
+                                .buttonStyle(.glassProminent)
+                        }
+                    } else {
+                        Button(updates.checking ? "Checking…" : "Check now") { updates.check() }
+                            .buttonStyle(.glass)
+                            .disabled(updates.checking)
+                    }
+                }
+                if let result = updates.lastResult {
+                    Text(result).font(.caption).foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Updates")
             }
 
             Section {

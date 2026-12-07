@@ -11,7 +11,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 for arch in arm64 x86_64; do
     swiftc -O -swift-version 5 \
         -target "$arch-apple-macos14.0" \
-        -framework IOBluetooth -framework SwiftUI -framework Carbon -framework ServiceManagement \
+        -framework IOBluetooth -framework SwiftUI -framework Carbon -framework ServiceManagement -framework UserNotifications -framework CoreAudio \
         Sources/*.swift -o "build/BudsControl-$arch" 2>&1 | grep -v "^$" || true
     [[ -x "build/BudsControl-$arch" ]] || { echo "build failed ($arch)"; exit 1; }
 done
@@ -37,8 +37,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleExecutable</key><string>BudsControl</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.3.5</string>
-    <key>CFBundleVersion</key><string>9</string>
+    <key>CFBundleShortVersionString</key><string>1.5.0</string>
+    <key>CFBundleVersion</key><string>12</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSBluetoothAlwaysUsageDescription</key>

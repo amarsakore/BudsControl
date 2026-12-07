@@ -2,8 +2,9 @@ import SwiftUI
 import IOBluetooth
 
 struct BudsControlApp: App {
-    @ObservedObject private var model = AppModel.shared
     @ObservedObject private var buds = AppModel.shared.buds
+    @ObservedObject private var updates = AppModel.shared.updates
+    @AppStorage("menuBarBattery") private var menuBarBattery = MenuBarBattery.lowest
 
     init() {
         AppModel.shared.start()
@@ -11,25 +12,162 @@ struct BudsControlApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuView(buds: buds)
+            MenuView(buds: buds, updates: updates, estimator: AppModel.shared.estimator)
         } label: {
             // Earbuds glyph inside a ring showing the earbuds' battery; dimmed while disconnected.
-            Image(nsImage: MenuBarIcon.image(level: buds.budsBattery, connected: buds.link == .connected))
+            Image(nsImage: MenuBarIcon.image(level: buds.budsBattery, connected: buds.link == .connected,
+                                             released: buds.released,
+                                             text: menuBarBattery.text(left: buds.left, right: buds.right)))
         }
         .menuBarExtraStyle(.window)
-
-        Window("Buds Control Settings", id: "settings") {
-            SettingsView(model: model)
-        }
-        .windowResizability(.contentSize)
-        .windowToolbarStyle(.unified)
-        .defaultSize(width: 560, height: 600)
-        .defaultPosition(.center)
     }
 }
 
+/// Borderless windows can't become key by default; snapshots need key so controls draw active.
+final class KeyableWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+}
+
 let args = CommandLine.arguments
-if args.contains("--sdp") {
+if let i = args.firstIndex(of: "--snapshot") {
+    // Renders the popover, Settings and the menu bar icon to PNGs (for docs and PRs), using the
+    // live buds state, without needing Screen Recording permission.
+    let dir = URL(fileURLWithPath: args.count > i + 1 ? args[i + 1] : ".")
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    NSApplication.shared.setActivationPolicy(.accessory)
+    let model = AppModel.shared
+    let demo = args.contains("--demo")
+    if demo {
+        // Replies in the format real Buds Pro 3 send (product ID, EQ, low latency, gestures).
+        // Battery, wear and the noise mode are set to a typical listening session: L 82 %,
+        // R 76 %, case 64 % charging, both in ear, ANC Max. The multipoint list uses made-up
+        // addresses and names.
+        func hostEntry(_ address: [UInt8], _ reserved: UInt8, connected: Bool, thisMac: Bool, _ name: String) -> [UInt8] {
+            let n = Array(name.utf8)
+            return address.reversed() + [reserved, connected ? 2 : 0, thisMac ? 1 : 0, UInt8(n.count)] + n
+        }
+        let hostList: [UInt8] = [0x00, 0x03]
+            + hostEntry([0x02, 0x00, 0x00, 0x00, 0x00, 0x01], 0x0D, connected: true, thisMac: false, "OnePlus 15")
+            + hostEntry([0x02, 0x00, 0x00, 0x00, 0x00, 0x02], 0x0F, connected: true, thisMac: true, "MacBook Pro")
+            + [0, 0, 0, 0, 0, 0, 0x03, 0, 0, 0]
+        let hex = [
+            "AA 0B 00 00 03 81 01 04 00 00 14 40 06",
+            "AA 0F 00 00 06 81 03 08 00 00 03 01 52 02 4C 03 C0",
+            "AA 0D 00 00 09 81 04 06 00 00 02 01 03 02 03",
+            "AA 0D 00 00 0C 81 05 06 00 00 01 01 00 10",
+            "AA 09 00 00 0F 81 06 02 00 00 00",
+            "AA 0B 00 00 0D 81 07 04 00 00 01 06 00",
+            "AA 39 00 00 08 81 08 32 00 00 0C 01 01 01 01 01 01 02 06 01 01 03 12 01 01 04 08 01 01 06 12 01 01 05 07 02 01 01 01 02 01 02 06 02 01 03 05 02 01 04 08 02 01 06 12 02 01 05 07",
+        ]
+        let frames = hex.map { $0.split(separator: " ").compactMap { UInt8($0, radix: 16) } }
+            + [[UInt8](Frame(command: Command.multipointQuery | 0x8000, seq: 2, payload: hostList).encoded())]
+        model.buds.loadDemoState(frames: frames)
+        model.estimator.setDemo(remaining: (4 * 60 + 10) * 60)
+    } else {
+        model.start()
+    }
+
+    /// Shows the view in a real popover-styled window for a moment and captures what the window
+    /// server drew, so Liquid Glass and materials come out exactly as on screen. Capturing the
+    /// app's own window needs no Screen Recording permission.
+    func save(_ view: some View, _ name: String, dark: Bool, width: CGFloat, then next: @escaping () -> Void) {
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let host = NSHostingView(rootView: view)
+        host.appearance = appearance
+        let backdrop = NSVisualEffectView()
+        backdrop.material = .popover
+        backdrop.state = .active
+        backdrop.wantsLayer = true
+        backdrop.layer?.cornerRadius = 16
+        backdrop.layer?.masksToBounds = true
+        backdrop.addSubview(host)
+        let window = KeyableWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 400), styleMask: [.borderless],
+                              backing: .buffered, defer: false)
+        window.appearance = appearance
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.level = .floating
+        window.contentView = backdrop
+        // Draw controls as they look in the focused popover, not greyed out as in a background window.
+        NSApp.activate(ignoringOtherApps: true)
+        func fit() {
+            host.frame.size = NSSize(width: width, height: 10)
+            let size = NSSize(width: width, height: host.fittingSize.height)
+            host.frame = NSRect(origin: .zero, size: size)
+            window.setContentSize(size)
+            if let screen = NSScreen.main { window.setFrameOrigin(NSPoint(x: screen.frame.midX - width / 2, y: screen.frame.midY - size.height / 2)) }
+        }
+        fit()
+        window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
+        // Two passes: views like the More panel measure themselves after the first layout.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            fit()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                let id = CGWindowID(window.windowNumber)
+                if let cg = CGWindowListCreateImage(.null, .optionIncludingWindow, id, [.boundsIgnoreFraming, .bestResolution]) {
+                    let rep = NSBitmapImageRep(cgImage: cg)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent(name + ".png"))
+                    print("wrote", name + ".png", cg.width, "x", cg.height)
+                } else {
+                    print("capture failed for", name)
+                }
+                window.orderOut(nil)
+                next()
+            }
+        }
+    }
+
+    func saveMenuBar(_ name: String, text: String?, dark: Bool) {
+        let icon = MenuBarIcon.image(level: model.buds.budsBattery ?? 80, connected: true, text: text)
+        let pad: CGFloat = 8, scale: CGFloat = 3
+        let size = NSSize(width: (icon.size.width + pad * 2) * scale, height: (icon.size.height + pad) * scale)
+        let out = NSImage(size: size)
+        out.lockFocus()
+        (dark ? NSColor(white: 0.12, alpha: 1) : NSColor(white: 0.93, alpha: 1)).setFill()
+        NSRect(origin: .zero, size: size).fill()
+        // Template images are drawn black; tint them the way the menu bar does.
+        let tinted = NSImage(size: icon.size, flipped: false) { r in
+            icon.draw(in: r)
+            (dark ? NSColor.white : NSColor.black).set()
+            r.fill(using: .sourceAtop)
+            return true
+        }
+        tinted.draw(in: NSRect(x: pad * scale, y: pad / 2 * scale, width: icon.size.width * scale, height: icon.size.height * scale))
+        out.unlockFocus()
+        if let tiff = out.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            try? png.write(to: dir.appendingPathComponent(name + ".png"))
+            print("wrote", name + ".png")
+        }
+    }
+
+    // Give the buds time to connect and report battery, wear and the host list.
+    DispatchQueue.main.asyncAfter(deadline: .now() + (demo ? 1 : 9)) {
+        let buds = model.buds
+        print("link:", buds.link, "battery:", buds.left?.level ?? -1, buds.right?.level ?? -1, buds.caseBattery?.level ?? -1,
+              "hosts:", buds.hosts.map { "\($0.name)=\($0.connected)" })
+        for dark in [false, true] {
+            let suffix = dark ? "-dark" : "-light"
+            saveMenuBar("menubar-lowest" + suffix, text: MenuBarBattery.lowest.text(left: buds.left, right: buds.right), dark: dark)
+            saveMenuBar("menubar-both" + suffix, text: MenuBarBattery.both.text(left: buds.left, right: buds.right), dark: dark)
+        }
+        // The main popover is shown folded (More closed); the user's own choice is put back after.
+        let defaults = UserDefaults.standard
+        let wasExpanded = defaults.object(forKey: "moreExpanded")
+        defaults.set(false, forKey: "moreExpanded")
+        let popover = { MenuView(buds: buds, updates: model.updates, estimator: model.estimator) }
+        save(popover(), "popover-light", dark: false, width: 280) {
+            save(popover(), "popover-dark", dark: true, width: 280) {
+                if let wasExpanded { defaults.set(wasExpanded, forKey: "moreExpanded") } else { defaults.removeObject(forKey: "moreExpanded") }
+                save(SettingsView(model: model), "settings-light", dark: false, width: 560) {
+                    exit(buds.link == .connected ? 0 : 1)
+                }
+            }
+        }
+    }
+    NSApplication.shared.run()
+} else if args.contains("--sdp") {
     // Lists the RFCOMM services the buds advertise, to debug channel selection.
     let paired = (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? []
     guard let d = paired.first(where: { $0.isConnected() && ($0.name ?? "").lowercased().contains("buds") }) else {

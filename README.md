@@ -7,13 +7,28 @@ on OnePlus, Oppo, Realme buds without the phone app.</p>
 
 ---
 
+<p align="center">
+  <img src="docs/screenshots/popover-light.png" width="280" alt="Buds Control popover in light mode">
+  <img src="docs/screenshots/popover-dark.png" width="280" alt="Buds Control popover in dark mode">
+</p>
+
 ## Features
 
 - **One-click noise control:** Off, Transparency and Noise Cancellation, plus the ANC levels your model
   has (Smart, Max, Moderate, Mild, Adaptive), in a compact popover (Liquid Glass on macOS 26, plain
   materials on 14–15).
-- **Battery at a glance:** the menu bar icon is ringed by the earbuds' battery level; the popover shows
-  left, right and case.
+- **Battery at a glance:** the menu bar shows the battery next to the icon (lowest bud, or left and
+  right); the popover has a card for each bud and the case with in-ear / charging status, and the
+  header estimates the listening time left.
+- **Switch between this Mac and your phone:** with multipoint, the buds stay connected to both, but the
+  phone often can't take the audio while the Mac holds on to it. The **This Mac | Phone** switcher in the
+  popover (or a global shortcut) hands the buds over in one tap. Optionally, Buds Control lets go by itself
+  when the Mac has been silent for a while, with a few seconds' countdown to cancel, and takes the buds
+  back when the Mac starts playing audio.
+- **Tips:** one suggestion at a time when it's useful, such as a bud running low, little listening time
+  left, or turning on automatic switching. Each can be dismissed.
+- **Notifications** for low battery and for the buds switching between devices.
+- **Updates:** checks GitHub for a new release once a day and installs it in place on request.
 - **More controls** behind the ⌄ button next to •••:
   - **Equalizer:** the built-in presets (Balanced, Vocal, Bass) and your custom EQ, with six band sliders
   - **Low latency** mode for games and video
@@ -111,6 +126,7 @@ such as the multipoint device list. Replies use the request command with the hig
 | `0x0109` | wear status |
 | `0x010C [01 01]` | noise mode → bitmask |
 | `0x0112` | paired devices (multipoint) |
+| `0x040B [01 <address> <action>]` | connect (`01`) / disconnect (`00`) a paired device; `02` forgets it |
 | `0x0205 [count, ids…]` | subscribe to pushes (battery, wear and noise mode) |
 | `0x0204` | push from the buds; first byte is the subscription type |
 | `0x0108` / `0x0401 [01 side 01 gesture action]` | read / set touch gestures |
